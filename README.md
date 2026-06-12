@@ -4,10 +4,13 @@ AI agent skills published and maintained by Skate. Each top-level folder is one 
 
 ## Skills in this repo
 
-| Skill                                 | What it does                                                                                                                                                                      |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`skate-skillpay`](./skate-skillpay/) | Pay per request for third-party APIs in stablecoins over [MPP](https://mpp.dev/overview) via Monad — no subscription, no API keys in the user's environment.                      |
-| [`alphavantage`](./alphavantage/)     | Alpha Vantage market-data REST API (stocks, options, fundamentals, FX, crypto, commodities, indicators). Reads `ALPHAVANTAGE_API_KEY`; falls back to `skate-skillpay` when unset. |
+| Skill                                       | What it does                                                                                                                                                                                                                |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`skate-skillpay`](./skate-skillpay/)       | Pay per request for third-party APIs in stablecoins over [MPP](https://mpp.dev/overview) via Tempo — no subscription, no API keys in the user's environment. Handles one-shot HTTP calls and per-minute WebSocket streams.  |
+| [`alphavantage`](./alphavantage/)           | Alpha Vantage market-data REST API (stocks, options, fundamentals, FX, crypto, commodities, indicators). Reads `ALPHAVANTAGE_API_KEY`; falls back to `skate-skillpay` when unset.                                           |
+| [`polymarket`](./polymarket/)               | Polymarket real-time CLOB WebSocket market channel (live order books, price changes, trades) + token-id discovery. Public/free to connect; optional per-minute paid relay via `skate-skillpay`.                             |
+| [`hyperliquid`](./hyperliquid/)             | Hyperliquid WebSocket API (mids, L2 books, trades, candles, BBO, account feeds) + the `post` method. Public/free to connect; optional per-minute paid relay via `skate-skillpay`.                                           |
+| [`crude-oil-signals`](./crude-oil-signals/) | Real-time WTI crude-oil alpha signals over WebSocket (option skew, implied vol, futures flow/imbalance, CME forward, funding) — a snapshot ~1×/sec. Paid-only via `skate-skillpay` (`cl_market`); the stream is not public. |
 
 More skills will land here over time. Each one lives under its own folder and ships with a per-skill README that is the authoritative doc — this top-level file only lists what exists and points at it.
 
@@ -35,14 +38,29 @@ skills/
 │   ├── LICENSE
 │   ├── references/           # loaded by the agent on demand
 │   └── scripts/              # client-side code the agent executes (when a skill needs it)
-└── alphavantage/
+├── alphavantage/
+│   ├── SKILL.md
+│   ├── README.md
+│   ├── LICENSE
+│   └── references/
+├── polymarket/               # real-time Polymarket WebSocket market data
+│   ├── SKILL.md
+│   ├── README.md
+│   ├── LICENSE
+│   └── references/
+├── hyperliquid/              # real-time Hyperliquid WebSocket data + post method
+│   ├── SKILL.md
+│   ├── README.md
+│   ├── LICENSE
+│   └── references/
+└── crude-oil-signals/        # real-time WTI crude-oil signals (paid-only WS)
     ├── SKILL.md
     ├── README.md
     ├── LICENSE
     └── references/
 ```
 
-`scripts/` is optional — some skills (like `alphavantage`) are pure REST and the agent just `curl`s the upstream, so there's nothing to compile or install.
+`scripts/` is optional — some skills (like `alphavantage`, `polymarket`, and `hyperliquid`) document a public upstream the agent connects to directly (via `curl` or a WebSocket client), so there's nothing of their own to compile; their optional paid path reuses the `skate-skillpay` client. `crude-oil-signals` has no `scripts/` either — its stream is paid-only, so it likewise reuses the `skate-skillpay` client.
 
 ## License
 

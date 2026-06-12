@@ -1,7 +1,8 @@
 #!/usr/bin/env -S node --experimental-strip-types --no-warnings
 
 import type { Args } from "./types.ts";
-import { parseArgs, validateArgs } from "./utils/args.ts";
+import { parseArgs, validateArgs, validateWsArgs } from "./utils/args.ts";
+import { runWs } from "./utils/ws.ts";
 import {
   die,
   ExitCode,
@@ -9,19 +10,18 @@ import {
   MAX_PAYMENT_ATTEMPTS,
   TIME_TO_FIRST_BYTE_MS,
 } from "./utils/constants.ts";
-import { loadMppxCore, loadPaymentMethod } from "./utils/mppx.ts";
+import { createTempoPayer } from "./utils/tempo.ts";
 import {
   describe402,
   writeResponse,
   buildRequestInit,
-  extractChallengeAmount,
 } from "./utils/response.ts";
 import { checkWallet, fetchServices, pickWalletEntry } from "./utils/wallet.ts";
 
 async function run(args: Args) {
   validateArgs(args);
 
-  const { paymentMethod, services } = await fetchServices();
+  const { services } = await fetchServices();
   const symbols = services.map((s) => s.symbol);
 
   if (!symbols.includes(args.service!)) {
@@ -31,35 +31,17 @@ async function run(args: Args) {
     );
   }
 
-  const entry = pickWalletEntry(paymentMethod);
-  const { Mppx, privateKeyToAccount } = await loadMppxCore();
-  const account = privateKeyToAccount(entry.privateKey);
-  const factory = await loadPaymentMethod(paymentMethod);
-
+  const entry = pickWalletEntry();
   let refusalReason: string | undefined;
 
-  const mppx = Mppx.create({
-    polyfill: false,
-    methods: [factory({ account, mode: "pull" })],
-    onChallenge: async (
-      challenge: any,
-      helpers: { createCredential: () => Promise<string> },
-    ) => {
-      const usd = extractChallengeAmount(challenge);
-
-      if (!Number.isFinite(usd) || usd <= 0) {
-        refusalReason = "unparseable challenge amount";
-        return undefined;
-      }
-
-      if (usd > args.maxPrice!) {
-        refusalReason = `challenge $${usd} exceeds --max-price $${args.maxPrice}`;
-        return undefined;
-      }
-
+  const payer = await createTempoPayer(entry.privateKey, {
+    maxPrice: args.maxPrice!,
+    onPay: (usd) => {
       const formatted = usd < 0.01 ? usd.toFixed(6) : usd.toFixed(2);
       process.stderr.write(`[skate] paying $${formatted}\n`);
-      return helpers.createCredential();
+    },
+    onRefuse: (reason) => {
+      refusalReason = reason;
     },
   });
 
@@ -75,7 +57,7 @@ async function run(args: Args) {
     const timeout = setTimeout(() => ctrl.abort(), TIME_TO_FIRST_BYTE_MS);
 
     try {
-      response = await mppx.fetch(url, {
+      response = await payer.fetch(url, {
         signal: ctrl.signal,
         ...buildRequestInit(args),
       });
@@ -149,6 +131,9 @@ if (args.checkWallet) {
 } else if (args.listServices) {
   const info = await fetchServices();
   process.stdout.write(`${JSON.stringify(info, null, 2)}\n`);
+} else if (args.ws) {
+  validateWsArgs(args);
+  await runWs(args);
 } else {
   await run(args);
 }

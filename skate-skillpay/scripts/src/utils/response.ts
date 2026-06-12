@@ -93,7 +93,7 @@ export async function describe402(response: Response): Promise<string> {
       return redactText(parts.join(" "));
     }
   } catch {
-    //
+    // not JSON — fall through to the raw-text slice below
   }
 
   return redactText(raw.slice(0, 200));

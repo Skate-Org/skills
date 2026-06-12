@@ -1,5 +1,7 @@
-export const PAYMENT_METHODS = ["monad"] as const;
+export const PAYMENT_METHODS = ["tempo"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
+export const LEGACY_WALLET_KEY = "monad";
 
 export type Args = {
   body?: string;
@@ -11,6 +13,14 @@ export type Args = {
   maxPrice?: number;
   checkWallet: boolean;
   listServices: boolean;
+
+  // WebSocket mode (--ws)
+  ws: boolean;
+  ping?: string;
+  minutes?: number;
+  subscribe: string[];
+  maxMessages?: number;
+  pingIntervalSec?: number;
 };
 
 export type NetworkEntry = {
@@ -23,12 +33,13 @@ export type WalletFile = Partial<Record<PaymentMethod, NetworkEntry>>;
 export type ServiceEntry = {
   name?: string;
   symbol: string;
+  type?: "http" | "ws";
   minPriceUsd?: number;
   allowedPathPrefixes?: string[];
 };
 
 export type ServicesInfo = {
+  paymentMethod?: string;
   services: ServiceEntry[];
   nextCursor?: string | null;
-  paymentMethod: PaymentMethod;
 };

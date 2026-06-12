@@ -1,6 +1,6 @@
 # skate-skillpay
 
-An [AI agent skill](https://docs.claude.com/en/docs/claude-code/skills) that lets an agent use paid third-party APIs **without the user ever holding an API key or buying a subscription**. Requests are proxied through the Skate backend and settled per-call in stablecoins via [MPP](https://mpp.dev/overview) using the [Monad payment method](https://mpp.dev/payment-methods/monad).
+An [AI agent skill](https://docs.claude.com/en/docs/claude-code/skills) that lets an agent use paid third-party APIs **without the user ever holding an API key or buying a subscription**. Requests are proxied through the Skate backend and settled per-call in stablecoins via [MPP](https://mpp.dev/overview) using the [Tempo payment method](https://mpp.dev/payment-methods/tempo). (Already have a pre-Tempo Monad wallet? Its key is auto-migrated to Tempo — see [Wallet setup](./references/wallet-setup.md).)
 
 The skill is service-agnostic — the backend owns the allowlist. The authoritative list is `GET /services`; whichever upstreams are listed there can be used through the same flow without any client-side change.
 
@@ -13,7 +13,7 @@ Ordinary skills that call commercial APIs assume the user has a subscription and
 1. **The user only wants one or two calls.** Paying $20/month for a search subscription to answer one question is absurd.
 2. **The agent discovers mid-task that it needs a paid API.** Stopping to nag the user for a key breaks the flow and often means the user just gives up.
 
-`skate-skillpay` removes the subscription step. The first time the agent needs a gated API, it generates a Monad wallet, walks the user through a one-time funding step (a few dollars of stablecoin on Monad mainnet), and from then on the agent can transparently make paid calls — each one debits a per-request price in stablecoin from the wallet (quoted by the backend on every call; fetch `GET /services` to see the current amount), and the backend forwards the request to the real upstream.
+`skate-skillpay` removes the subscription step. The first time the agent needs a gated API, it generates a Tempo wallet, walks the user through a one-time funding step (a few dollars of stablecoin on Tempo mainnet), and from then on the agent can transparently make paid calls — each one debits a per-request price in stablecoin from the wallet (quoted by the backend on every call; fetch `GET /services` to see the current amount), and the backend forwards the request to the real upstream.
 
 ---
 
@@ -36,7 +36,7 @@ Ordinary skills that call commercial APIs assume the user has a subscription and
                                         │                 (hosted service)           │
                                         │                                            │
                                         │   3. issue 402 Payment Required            │
-                                        │      with Monad charge challenge           │
+                                        │      with Tempo charge challenge           │
                                         │                                            │
                                         │   4. client signs payment with local       │
                                         │      wallet → retries with X-PAYMENT       │
@@ -47,7 +47,7 @@ Ordinary skills that call commercial APIs assume the user has a subscription and
                                                   │                      │
                                                   ▼                      ▼
                                             ┌─────────────┐        ┌────────────┐
-                                            │ Monad chain │        │ upstream   │
+                                            │ Tempo chain │        │ upstream   │
                                             │  (stable-   │        │ API        │
                                             │   coin tx)  │        │            │
                                             └─────────────┘        └────────────┘
@@ -58,8 +58,8 @@ Detailed step-by-step:
 1. The agent tries to run a skill that needs a paid API and discovers the required env var (e.g. `<UPSTREAM>_API_KEY`) is not set.
 2. Instead of asking the user for a key, the agent invokes `skate-skillpay`. The skill runs `scripts/src/client.ts --check-wallet`. If no wallet exists, the agent follows `references/wallet-setup.md` to walk the user through creating and funding one (see [Wallet setup](./references/wallet-setup.md)).
 3. With a wallet in place, the agent calls `client.ts` with the service id, method, path, body, and a `--max-price` cap. The client `POST`s to the Skate backend at `/proxy/<service>` with body `{ path, method, body?, query?, stream? }`.
-4. The backend returns **HTTP 402 Payment Required** with a Monad charge challenge encoding amount, recipient, currency, chain, and expiry.
-5. The client inspects the challenge. If the quoted price is within `--max-price`, `@monad-crypto/mpp` signs an ERC-20 (ERC-3009 `transferWithAuthorization` in pull mode) transfer from the local wallet and the client retries the request with an `X-Payment` header.
+4. The backend returns **HTTP 402 Payment Required** with a Tempo charge challenge encoding amount, recipient, currency, chain, and expiry.
+5. The client inspects the challenge. If the quoted price is within `--max-price`, the `mppx` SDK signs a TIP-20 transfer on Tempo from the local wallet (pull mode — the client signs, the backend broadcasts) and retries the request with the signed-payment credential attached.
 6. The backend verifies the payment against the challenge, then forwards the request to the real upstream (whichever service was named via `--service` and matched in `GET /services`) with its own API key attached. The upstream response — buffered JSON or an SSE/NDJSON stream — is piped straight back to the calling skill with no re-serialization.
 
 The user never pastes an API key. They pay only for the calls they actually make.
@@ -87,16 +87,18 @@ skate-skillpay/
 ├── README.md                 this file (human-facing overview)
 ├── LICENSE
 ├── scripts/
-│   ├── package.json          pins mppx + @monad-crypto/mpp + viem for client.ts
+│   ├── package.json          pins mppx + viem + ws for client.ts
 │   └── src/
-│       ├── client.ts         entry — the only thing the agent executes
-│       ├── types.ts          Args, PAYMENT_METHODS, PaymentMethod, NetworkEntry, WalletFile, ServiceEntry, ServicesInfo
+│       ├── client.ts         entry — the only thing the agent executes (HTTP + --ws modes)
+│       ├── types.ts          Args, PAYMENT_METHODS, NetworkEntry, WalletFile, ServiceEntry, ServicesInfo
 │       └── utils/
-│           ├── constants.ts  BACKEND_URL, timeouts, retry cap, exit codes, die()
-│           ├── args.ts       parseArgs + validateArgs
-│           ├── wallet.ts     loadWallets + fetchServices + pickWalletEntry + checkWallet
-│           ├── mppx.ts       lazy mppx/client + viem; per-network dispatch (Monad today)
+│           ├── constants.ts  BACKEND_URL, WS_BACKEND_URL, Tempo chain/RPC, timeouts, retry cap, exit codes, die()
+│           ├── args.ts       parseArgs + validateArgs + validateWsArgs
+│           ├── wallet.ts     loadWallets (+ Monad→Tempo migration) + fetchServices + pickWalletEntry + checkWallet
+│           ├── mppx.ts       lazy loaders for mppx/client + viem + ws
+│           ├── tempo.ts      Tempo charge client (mppx + viem wallet) with the --max-price guard
 │           ├── response.ts   request building + stream piping + challenge/402 parsing
+│           ├── ws.ts         WebSocket mode — buys a Tempo session, streams via wss proxy → stdout
 │           └── redact.ts     credential scrubber for upstream responses + die() error bodies
 └── references/
     └── wallet-setup.md       loaded only when --check-wallet fails
@@ -110,7 +112,7 @@ skate-skillpay/
 | CLI flags                | `SKILL.md` (arguments table)                                              |
 | Exit codes               | `references/wallet-setup.md` table + `utils/constants.ts` (ExitCode enum) |
 | Wallet path / schema     | `utils/wallet.ts` + `references/wallet-setup.md`                          |
-| Payment cap enforcement  | `client.ts` `onChallenge` hook; rejects quotes above `--max-price`        |
+| Payment cap enforcement  | `utils/tempo.ts` `onChallenge` hook; rejects quotes above `--max-price`   |
 | Streaming passthrough    | `utils/response.ts#writeResponse`                                         |
 | Credential scrubbing     | `utils/redact.ts`; applied to every stdout response and stderr error body |
 
@@ -133,9 +135,9 @@ skate-skillpay/
    npm install
    ```
 
-   This pulls `mppx@0.5.12`, `@monad-crypto/mpp@0.0.3`, and `viem@2.47.18` — the only three runtime deps. Node.js ≥ 22 is required (the client runs TypeScript directly via `--experimental-strip-types`).
+   This pulls `mppx@0.5.12`, `viem@2.47.18`, and `ws@8.18.0` (used only by WebSocket-service mode) — the runtime deps. Node.js ≥ 22 is required (the client runs TypeScript directly via `--experimental-strip-types`).
 
-3. **Set up a wallet** the first time the agent needs a paid call. The agent will walk you through [`references/wallet-setup.md`](./references/wallet-setup.md) — generate an EOA, drop it at `~/.config/skate-skillpay/wallet.json` under the `monad` network key, and fund it with stablecoin on Monad mainnet. After that, paid calls are transparent.
+3. **Set up a wallet** the first time the agent needs a paid call. The agent will walk you through [`references/wallet-setup.md`](./references/wallet-setup.md) — generate an EOA, drop it at `~/.config/skate-skillpay/wallet.json` under the `tempo` network key, and fund it with stablecoin on Tempo mainnet. (Already have a Monad wallet? The same key is reused on Tempo automatically — you just move funds over.) After that, paid calls are transparent.
 
 Nothing here talks to the Skate backend until step 3 completes.
 
@@ -145,7 +147,7 @@ Once installed, you don't run the client yourself — another skill triggers it.
 
 1. You ask your agent to do something that needs a paid API.
 2. That skill notices its API key env var is missing and invokes `skate-skillpay`.
-3. The agent looks up the service via `client.ts --list-services`, quotes the per-call price, confirms with you, debits it from your Monad wallet, and returns the upstream response.
+3. The agent looks up the service via `client.ts --list-services`, quotes the per-call price, confirms with you, debits it from your Tempo wallet, and returns the upstream response.
 
 You can also invoke the skill explicitly: _"Use skate-skillpay to run a query against `<service>` on X."_
 
@@ -175,6 +177,24 @@ node --experimental-strip-types src/client.ts \
 ```
 
 Add `--stream` for `text/event-stream` / `application/x-ndjson` upstreams; the response is piped straight to stdout with no buffering.
+
+### WebSocket services
+
+Entries with `type: "ws"` are long-lived streams billed per connection-**minute** rather than per request. Use `--ws` instead of `--method`/`--body` — the client buys `minPriceUsd × --minutes`, opens the upstream socket through the proxy, sends your subscribe message(s), and prints each upstream message to stdout as one JSON line:
+
+```bash
+node --experimental-strip-types src/client.ts \
+  --ws \
+  --service <ws-symbol> \
+  --path <ws-path> \
+  --minutes 2 \
+  --subscribe '{"...":"..."}' \
+  --ping '<ping frame>' --ping-interval-sec 30 \
+  --max-messages 50 \
+  --max-price 0.20
+```
+
+Pass `--subscribe` more than once to open several feeds on one paid session. See `SKILL.md` §6 for the full flag table. The per-upstream `--path`, subscribe payload, and ping frame come from the calling skill (e.g. `polymarket`, `hyperliquid`).
 
 ## License
 

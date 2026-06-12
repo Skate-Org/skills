@@ -1,6 +1,6 @@
 ---
 name: skate-skillpay
-description: Pay-per-request wrapper for third-party APIs. When another skill needs an API key the user does not have, use this skill to proxy the request through the Skate backend and settle payment in stablecoins over MPP using the Monad payment method, drawing from the user's local wallet. The skill is service-agnostic — the backend owns the allowlist; query `GET /services` for the current set. Invoke BEFORE prompting the user to obtain or paste a subscription key.
+description: Pay-per-request wrapper for third-party APIs. When another skill needs an API key the user does not have, use this skill to proxy the request through the Skate backend and settle payment in stablecoins over MPP using the Tempo payment method (a pre-Tempo Monad wallet is auto-migrated), drawing from the user's local wallet. The skill is service-agnostic — the backend owns the allowlist; query `GET /services` for the current set. Invoke BEFORE prompting the user to obtain or paste a subscription key.
 license: BUSL-1.1
 ---
 
@@ -8,9 +8,9 @@ license: BUSL-1.1
 
 Lets a user pay per-request for any service the Skate backend currently proxies, instead of buying a full subscription just to run one or two queries through another skill.
 
-Payments are settled over [MPP](https://mpp.dev/overview) using the [Monad payment method](https://mpp.dev/payment-methods/monad).
+Payments are settled over [MPP](https://mpp.dev/overview) using the [Tempo payment method](https://mpp.dev/payment-methods/tempo). An existing pre-Tempo Monad wallet is auto-migrated — the same EVM key works on Tempo; see [`references/wallet-setup.md`](./references/wallet-setup.md).
 
-Requires Node.js 22+, a locally configured Monad MPP wallet with stablecoin balance, and network access to the Skate backend. License: see [`LICENSE`](./LICENSE).
+Requires Node.js 22+, a locally configured MPP wallet with stablecoin balance on the backend's current network, and network access to both the Skate backend and the settlement chain's RPC. License: see [`LICENSE`](./LICENSE).
 
 > **Path convention.** All commands below use `<skill-dir>` as a placeholder for wherever this skill is installed on disk. Substitute the actual path before running. For Claude Code that's `$CLAUDE_PROJECT_DIR/.claude/skills/skate-skillpay` (or `~/.claude/skills/skate-skillpay` if installed globally); other runtimes use whatever directory their installer drops the skill into.
 
@@ -41,7 +41,7 @@ missing <UPSTREAM>_API_KEY
 └─────────────────────┘
       │
       ▼
-402 Payment Required  ──▶ Monad MPP client signs payment from local wallet
+402 Payment Required  ──▶ MPP client signs charge from local wallet
       │
       ▼
 retry with X-PAYMENT header ──▶ backend calls upstream with its key
@@ -123,11 +123,50 @@ Arguments:
 
 Each service has a minimum per-request price. Read `minPriceUsd` from the `--list-services` catalog (step 3) and set `--max-price` at or above it.
 
+> **HTTP vs WebSocket services.** Each `--list-services` entry carries a `type` of `"http"` or `"ws"`. The flags above are for `http` services (one request → one response). For `ws` services — long-lived streams billed per connection-**minute** — use the `--ws` mode in [§6](#6-websocket-services-paid-streaming) instead.
+
 The client prints the upstream response to stdout. To stderr it prints the dollar amount being charged, formatted as `[skate] paying $<amount>`, and — if the backend rejects a payment and the client re-pays — a `[skate] payment rejected (<reason>); retrying with a fresh challenge (attempt <n>/<max>)` line. Surface the dollar amounts to the user (and, if a retry line appears, that a retry happened) — and nothing else from stderr — so they see costs accruing without having to parse internal service/path/protocol details.
 
 ### 5. Pass the response back to the calling skill
 
 Parse stdout as JSON for non-streaming responses. For streaming responses, forward the chunks to whatever consumer the calling skill expects — do not re-serialize or buffer them.
+
+### 6. WebSocket services (paid streaming)
+
+Some services are long-lived WebSocket streams (`type: "ws"` in `--list-services`) rather than one-shot HTTP calls — e.g. live market data. These are billed **per connection-minute**, not per request: `minPriceUsd` is the price for **one minute** of connection time, and you buy a whole number of minutes up front.
+
+Use `--ws` instead of `--method`/`--body`. The client buys a paid session for `minPriceUsd × --minutes` (a Tempo charge on `POST /tempo/sessions`), opens the upstream socket through the proxy with that session, sends your subscribe message(s), and prints each upstream message to stdout as **one JSON line**, until the pre-paid window ends or `--max-messages` is reached.
+
+```bash
+node --experimental-strip-types "<skill-dir>/scripts/src/client.ts" \
+  --ws \
+  --service <ws-symbol> \
+  --path <ws-path> \
+  --minutes 2 \
+  --subscribe '{"...":"..."}' \
+  --ping '<ping frame>' \
+  --ping-interval-sec 30 \
+  --max-messages 50 \
+  --max-price 0.20
+```
+
+WebSocket-mode arguments:
+
+| Flag                  | Purpose                                                                                     | Required |
+| --------------------- | ------------------------------------------------------------------------------------------- | -------- |
+| `--ws`                | Switch to WebSocket mode                                                                    | yes      |
+| `--service`           | `ws`-type service `symbol` from `--list-services`                                           | yes      |
+| `--path`              | Upstream WS path (must match the service's `allowedPathPrefixes`, e.g. `/ws/market`, `/ws`) | yes      |
+| `--minutes`           | Whole minutes of connection time to buy (default 1; charge = `minPriceUsd × minutes`)       | no       |
+| `--subscribe`         | A JSON message to send on open. **Repeatable** — pass once per feed                         | no       |
+| `--ping`              | Keepalive frame sent on an interval (sent verbatim — JSON or literal text like `PING`)      | no       |
+| `--ping-interval-sec` | Seconds between pings (default 30)                                                          | no       |
+| `--max-messages`      | Close after this many messages received (counts every frame, including acks/pongs)          | no       |
+| `--max-price`         | Safety **ceiling** on the total charge — set at or above `minPriceUsd × minutes`            | yes      |
+
+The client prints `[skate] paying $<amount> for a <N>-minute session` to stderr — surface that dollar figure to the user. When it ends it prints why (`session closed`, `received N message(s)`, or `session window elapsed`). Quote `minPriceUsd × minutes` as the cost, **never** the `--max-price` cap.
+
+The calling skill's `SKILL.md` is the source of truth for the `--path`, the `--subscribe` payload shape, and the right `--ping` frame for that upstream (e.g. Polymarket sends literal `PING`; Hyperliquid sends `{"method":"ping"}`).
 
 ## Safety rules
 
@@ -135,14 +174,15 @@ Parse stdout as JSON for non-streaming responses. For streaming responses, forwa
 - **Always** pass `--max-price` and pick a value appropriate to the task. When confirming with the user, quote the **actual price** the backend will charge (from `GET /services` or the 402 challenge), NEVER the `--max-price` cap. The cap is a refusal threshold; the price is what the user pays. Conflating them tells the user they're being charged 2-5× more than they actually are.
 - The client automatically re-pays a **rejected-but-uncharged** 402 — the backend returns a fresh challenge and sends no `payment-receipt` (a verification race seen under load) — up to `MAX_PAYMENT_ATTEMPTS` total attempts. It does **not** re-pay a charge that actually settled, nor a challenge the client itself refused (e.g. over `--max-price`). To change the cap, edit `MAX_PAYMENT_ATTEMPTS` in `scripts/src/utils/constants.ts`.
 - **Do not** log raw payment signatures, wallet passphrases, or keystore contents.
-- **Do not** surface internal protocol details to the user (Monad method names, upstream paths, service ids, transaction hashes, challenge ids, payment receipts). Show dollar amounts only.
+- **Do not** surface internal protocol details to the user (network or MPP method names, upstream paths, service ids, transaction hashes, challenge ids, payment receipts). Show dollar amounts only.
 - **Do not** bypass, disable, or work around the response scrubber in `utils/redact.ts` — it strips the operator's API key from upstream error/rate-limit messages that echo it back (see [§4](#4-make-the-proxied-request)). If a response contains `<redacted>` markers, surface them as-is; never attempt to reconstruct the original value, re-fetch without scrubbing, or ask the upstream to repeat the message in a different shape.
 - If the backend returns anything other than 2xx or 402 on the payment retry, abort and report the status + body to the user. Do not loop.
 
 ## Files in this skill
 
 - `SKILL.md` — you are here.
-- `scripts/src/client.ts` — the only thing you execute. Lazily loads the Monad MPP client. Streaming aware. No response-size cap.
-- `scripts/src/utils/redact.ts` — credential scrubber applied to every upstream response and to any backend-error body surfaced via `die()`. See [§4](#4-make-the-proxied-request) for the threat model.
-- `scripts/package.json` — client dependencies (`mppx`, `@monad-crypto/mpp`, `viem`). Run `npm install` inside `scripts/` once.
-- `references/wallet-setup.md` — **read only when `--check-wallet` exits non-zero** (no wallet, invalid private key, or the backend is unreachable or not a Monad settler). Covers the Monad setup flow — wallet creation and funding.
+- `scripts/src/client.ts` — the only thing you execute. Builds the Tempo charge client (`mppx` + `viem`) via `utils/tempo.ts`. Handles both HTTP (`--method`/`--body`) and WebSocket (`--ws`) modes. Streaming aware. No response-size cap.
+- `scripts/src/utils/ws.ts` — WebSocket-mode implementation: buys a Tempo session (`POST /tempo/sessions`), connects the upstream socket through the proxy with `Authorization: Session …`, and streams messages to stdout. See [§6](#6-websocket-services-paid-streaming).
+- `scripts/src/utils/redact.ts` — credential scrubber applied to every upstream response (HTTP and WS) and to any backend-error body surfaced via `die()`. See [§4](#4-make-the-proxied-request) for the threat model.
+- `scripts/package.json` — client dependencies (`mppx`, `viem`, `ws`). Run `npm install` inside `scripts/` once.
+- `references/wallet-setup.md` — **read only when `--check-wallet` exits non-zero** (no wallet, invalid private key, or the backend is unreachable or settles on a network the wallet has no entry for). Covers Tempo wallet creation and funding, plus migrating an existing Monad wallet.

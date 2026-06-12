@@ -2,7 +2,13 @@ import { ALLOWED_METHODS, ExitCode, die } from "./constants.ts";
 import type { Args } from "../types.ts";
 
 export function parseArgs(argv: string[]): Args {
-  const out: Args = { checkWallet: false, listServices: false, stream: false };
+  const out: Args = {
+    ws: false,
+    stream: false,
+    subscribe: [],
+    checkWallet: false,
+    listServices: false,
+  };
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -51,6 +57,30 @@ export function parseArgs(argv: string[]): Args {
       }
       case "--stream": {
         out.stream = true;
+        break;
+      }
+      case "--ws": {
+        out.ws = true;
+        break;
+      }
+      case "--minutes": {
+        out.minutes = Number(next());
+        break;
+      }
+      case "--subscribe": {
+        out.subscribe.push(next());
+        break;
+      }
+      case "--ping": {
+        out.ping = next();
+        break;
+      }
+      case "--ping-interval-sec": {
+        out.pingIntervalSec = Number(next());
+        break;
+      }
+      case "--max-messages": {
+        out.maxMessages = Number(next());
         break;
       }
       default: {
@@ -107,5 +137,63 @@ export function validateArgs(args: Args) {
     } catch {
       die(ExitCode.Usage, "--query must be a JSON object");
     }
+  }
+}
+
+export function validateWsArgs(args: Args) {
+  if (!args.service || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(args.service)) {
+    return die(ExitCode.Usage, "invalid --service");
+  }
+
+  if (!args.path || !args.path.startsWith("/") || args.path.includes("..")) {
+    return die(ExitCode.Usage, "invalid --path");
+  }
+
+  if (
+    typeof args.maxPrice !== "number" ||
+    !Number.isFinite(args.maxPrice) ||
+    args.maxPrice <= 0
+  ) {
+    return die(
+      ExitCode.Usage,
+      "--max-price required and must be a positive finite number",
+    );
+  }
+
+  if (args.minutes === undefined) {
+    args.minutes = 1;
+  }
+
+  if (
+    !Number.isInteger(args.minutes) ||
+    args.minutes < 1 ||
+    args.minutes > 1440
+  ) {
+    return die(
+      ExitCode.Usage,
+      "--minutes must be an integer between 1 and 1440",
+    );
+  }
+
+  for (const sub of args.subscribe) {
+    try {
+      JSON.parse(sub);
+    } catch {
+      return die(ExitCode.Usage, "each --subscribe value must be valid JSON");
+    }
+  }
+
+  if (
+    args.maxMessages !== undefined &&
+    (!Number.isInteger(args.maxMessages) || args.maxMessages < 1)
+  ) {
+    return die(ExitCode.Usage, "--max-messages must be a positive integer");
+  }
+
+  if (
+    args.pingIntervalSec !== undefined &&
+    (!Number.isFinite(args.pingIntervalSec) || args.pingIntervalSec <= 0)
+  ) {
+    return die(ExitCode.Usage, "--ping-interval-sec must be a positive number");
   }
 }

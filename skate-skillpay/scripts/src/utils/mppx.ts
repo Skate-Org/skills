@@ -1,5 +1,4 @@
 import { ExitCode, die } from "./constants.ts";
-import type { PaymentMethod } from "../types.ts";
 
 export async function loadMppxCore() {
   try {
@@ -17,28 +16,40 @@ export async function loadMppxCore() {
   }
 }
 
-export async function loadPaymentMethod(method: PaymentMethod) {
-  switch (method) {
-    case "monad": {
-      try {
-        const mod = await import("@monad-crypto/mpp/client");
-        return mod.monad;
-      } catch (e) {
-        die(
-          ExitCode.PaymentFailed,
-          `@monad-crypto/mpp not installed — run \`npm install\` in scripts/: ${
-            (e as Error).message
-          }`,
-        );
-      }
-    }
+export async function loadTempoSdk() {
+  try {
+    const viem = await import("viem");
+    const mppx = await import("mppx/client");
+    const viemAccounts = await import("viem/accounts");
 
-    default: {
-      const _exhaustive: never = method;
-      return die(
-        ExitCode.PaymentFailed,
-        `unsupported payment method "${_exhaustive}"`,
-      );
-    }
+    return {
+      http: viem.http,
+      Mppx: mppx.Mppx,
+      tempo: mppx.tempo,
+      createWalletClient: viem.createWalletClient,
+      privateKeyToAccount: viemAccounts.privateKeyToAccount,
+    };
+  } catch (e) {
+    die(
+      ExitCode.PaymentFailed,
+      `mppx/viem not installed — run \`npm install\` in scripts/: ${
+        (e as Error).message
+      }`,
+    );
+  }
+}
+
+export async function loadWebSocket() {
+  try {
+    const mod = await import("ws");
+
+    return (mod.default ?? mod.WebSocket) as typeof import("ws").WebSocket;
+  } catch (e) {
+    die(
+      ExitCode.Network,
+      `ws not installed — run \`npm install\` in scripts/: ${
+        (e as Error).message
+      }`,
+    );
   }
 }
