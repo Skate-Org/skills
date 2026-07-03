@@ -33,7 +33,7 @@ npx skills add skate-org/skills --skill skate-skillpay
 
 ## Use
 
-Ask your agent for live crude-oil signals — _"watch crude oil skew for 3 minutes"_, _"what's WTI implied vol and term slope right now"_, _"is futures flow buy- or sell-heavy on crude"_. The agent confirms the per-minute cost, opens the paid session through `skate-skillpay`, subscribes to `CL`, and relays each `snapshot` message. Every connection bills per minute, so the agent quotes the cost before connecting.
+Ask your agent for live crude-oil signals — _"watch crude oil skew for 3 minutes"_, _"what's WTI implied vol and term slope right now"_, _"is futures flow buy- or sell-heavy on crude"_. The agent confirms the per-minute cost, opens the paid session through `skate-skillpay`, subscribes to `CL`, and relays each `snapshot` message. Every connection bills per minute, so the agent quotes the cost before connecting. For open-ended watches the agent can buy one minute and auto-extend the same session with per-minute top-ups (`--topup-minutes`/`--max-topups`), so you only pay for the minutes actually used.
 
 ## Environment
 

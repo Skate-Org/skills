@@ -8,7 +8,7 @@ message types, or the meaning of a snapshot field.
 
 - Through the proxy: `wss://<backend>/skate-skillpay/ws/proxy/cl_market/ws/stream/CL`, opened by the `skate-skillpay` client in `--ws` mode (it attaches the paid `Session` authorization for you).
 - The upstream stream is **not public** — it lives behind an operator API key that the proxy injects. There is no free direct path; access is always the paid relay.
-- Only the **`CL`** (WTI crude) stream is exposed through `cl_market` (`allowedPathPrefixes: /ws/stream/CL`). The upstream also has a `BRENT` stream, but it is not served by this service.
+- Only the **`CL`** (WTI crude) stream is exposed through `cl_market` (`allowedPathPrefixes: /ws/stream/CL`). The upstream also runs `GOLD` (COMEX gold) and `SILVER` (COMEX silver) streams, but they are served by their own services (`gold_market`, `silver_market`), not this one. A `BRENT` stream exists upstream too but is not served by any service yet.
 
 ## Client → server messages
 
@@ -30,13 +30,13 @@ You may only subscribe to a symbol you are entitled to (paid for). Through `cl_m
 
 Every frame is JSON with a `t` (type) discriminator. Branch on it.
 
-| `t`                    | When                                 | Shape                                                                                                                     |
-| ---------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `snapshot`             | ~1×/second, continuously             | `{ t, data: AlphaSnapshot }` — the payload you care about                                                                 |
-| `subscription`         | after connect and each (un)subscribe | `{ t, active: string[], entitled: string[] }` — ack; ignore                                                               |
-| `payment-receipt`      | on connect / after a top-up          | `{ t, reference, expiresAt }` — internal; ignore                                                                          |
-| `payment-need-voucher` | shortly before the paid window ends  | `{ t, reason }` — the `skate-skillpay` session governs billing; just let the session window close or buy more `--minutes` |
-| `error`                | on a bad/unentitled message          | `{ t, code, message }` — surface `message`                                                                                |
+| `t`                    | When                                 | Shape                                                                                                                                                                                                                                         |
+| ---------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `snapshot`             | ~1×/second, continuously             | `{ t, data: AlphaSnapshot }` — the payload you care about                                                                                                                                                                                     |
+| `subscription`         | after connect and each (un)subscribe | `{ t, active: string[], entitled: string[] }` — ack; ignore                                                                                                                                                                                   |
+| `payment-receipt`      | on connect / after a top-up          | `{ t, reference, expiresAt }` — internal; ignore                                                                                                                                                                                              |
+| `payment-need-voucher` | shortly before the paid window ends  | `{ t, reason }` — billing is governed by the `skate-skillpay` session, not by you: to keep streaming, run with `--max-topups` so the client extends the same session in place (see SKILL.md "How to connect"); otherwise let the window close |
+| `error`                | on a bad/unentitled message          | `{ t, code, message }` — surface `message`                                                                                                                                                                                                    |
 
 ### `snapshot` payload (`data`)
 

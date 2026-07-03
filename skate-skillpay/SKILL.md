@@ -152,19 +152,44 @@ node --experimental-strip-types "<skill-dir>/scripts/src/client.ts" \
 
 WebSocket-mode arguments:
 
-| Flag                  | Purpose                                                                                     | Required |
-| --------------------- | ------------------------------------------------------------------------------------------- | -------- |
-| `--ws`                | Switch to WebSocket mode                                                                    | yes      |
-| `--service`           | `ws`-type service `symbol` from `--list-services`                                           | yes      |
-| `--path`              | Upstream WS path (must match the service's `allowedPathPrefixes`, e.g. `/ws/market`, `/ws`) | yes      |
-| `--minutes`           | Whole minutes of connection time to buy (default 1; charge = `minPriceUsd × minutes`)       | no       |
-| `--subscribe`         | A JSON message to send on open. **Repeatable** — pass once per feed                         | no       |
-| `--ping`              | Keepalive frame sent on an interval (sent verbatim — JSON or literal text like `PING`)      | no       |
-| `--ping-interval-sec` | Seconds between pings (default 30)                                                          | no       |
-| `--max-messages`      | Close after this many messages received (counts every frame, including acks/pongs)          | no       |
-| `--max-price`         | Safety **ceiling** on the total charge — set at or above `minPriceUsd × minutes`            | yes      |
+| Flag                  | Purpose                                                                                             | Required |
+| --------------------- | --------------------------------------------------------------------------------------------------- | -------- |
+| `--ws`                | Switch to WebSocket mode                                                                            | yes      |
+| `--service`           | `ws`-type service `symbol` from `--list-services`                                                   | yes      |
+| `--path`              | Upstream WS path (must match the service's `allowedPathPrefixes`, e.g. `/ws/market`, `/ws`)         | yes      |
+| `--minutes`           | Whole minutes of connection time to buy up front (default 1; charge = `minPriceUsd × minutes`)      | no       |
+| `--subscribe`         | A JSON message to send on open. **Repeatable** — pass once per feed                                 | no       |
+| `--ping`              | Keepalive frame sent on an interval (sent verbatim — JSON or literal text like `PING`)              | no       |
+| `--ping-interval-sec` | Seconds between pings (default 30)                                                                  | no       |
+| `--max-messages`      | Close after this many messages received (counts every frame, including acks/pongs)                  | no       |
+| `--max-topups`        | Auto-extend the same session up to this many times (default 0 = off). See below.                    | no       |
+| `--topup-minutes`     | Minutes bought per auto top-up (default 1; charge each = `minPriceUsd × topup-minutes`)             | no       |
+| `--max-price`         | Safety **ceiling** on **each** charge — set at or above `minPriceUsd × max(minutes, topup-minutes)` | yes      |
 
 The client prints `[skate] paying $<amount> for a <N>-minute session` to stderr — surface that dollar figure to the user. When it ends it prints why (`session closed`, `received N message(s)`, or `session window elapsed`). Quote `minPriceUsd × minutes` as the cost, **never** the `--max-price` cap.
+
+#### Extending a live stream with top-ups
+
+By default the client buys `--minutes` up front and lets the session close when that window elapses. To watch a feed for longer without either locking a large window up front or reconnecting, pass `--max-topups K` (optionally with `--topup-minutes M`, default 1). Shortly before the current window ends, the client calls `POST /tempo/sessions/<id>/topup` to buy `M` more minutes on the **same** session — the backend stacks the time onto whatever is left and the proxy keeps the socket open, so there is **no reconnect and no re-subscribe** and no snapshots are dropped. It repeats until `K` top-ups have been made, `--max-messages` is hit, or the process is stopped.
+
+```bash
+node --experimental-strip-types "<skill-dir>/scripts/src/client.ts" \
+  --ws \
+  --service <ws-symbol> \
+  --path <ws-path> \
+  --minutes 1 \
+  --topup-minutes 1 \
+  --max-topups 4 \
+  --subscribe '{"...":"..."}' \
+  --max-price 0.02
+```
+
+Cost and safety notes for top-ups:
+
+- **Total spend is bounded and deterministic:** `minPriceUsd × (minutes + max-topups × topup-minutes)`. Quote that ceiling to the user before opening the session (e.g. 1 up-front + 4 × 1-minute top-ups at $0.001/min ≈ `$0.005`). Each top-up prints `[skate] topped up $<amount> for <M> more minute(s) (<n> top-up(s) left)` to stderr — surface those figures as they accrue.
+- `--max-price` is a per-**charge** ceiling (it refuses any single quote above it), not a session total — so set it against the larger of the up-front and per-top-up charges, and bound the total with `--max-topups`.
+- A failed top-up (payment refused, network) does **not** tear down the stream — the client logs it and lets the current paid window ride out, then closes. It never silently keeps paying past `--max-topups`.
+- Prefer pay-as-you-go top-ups (`--minutes 1 --topup-minutes 1 --max-topups K`) over one big `--minutes N` when the watch length is open-ended, so the user only pays for the minutes actually used if the task finishes early (stop the process and no further top-ups are charged).
 
 The calling skill's `SKILL.md` is the source of truth for the `--path`, the `--subscribe` payload shape, and the right `--ping` frame for that upstream (e.g. Polymarket sends literal `PING`; Hyperliquid sends `{"method":"ping"}`).
 
@@ -182,7 +207,7 @@ The calling skill's `SKILL.md` is the source of truth for the `--path`, the `--s
 
 - `SKILL.md` — you are here.
 - `scripts/src/client.ts` — the only thing you execute. Builds the Tempo charge client (`mppx` + `viem`) via `utils/tempo.ts`. Handles both HTTP (`--method`/`--body`) and WebSocket (`--ws`) modes. Streaming aware. No response-size cap.
-- `scripts/src/utils/ws.ts` — WebSocket-mode implementation: buys a Tempo session (`POST /tempo/sessions`), connects the upstream socket through the proxy with `Authorization: Session …`, and streams messages to stdout. See [§6](#6-websocket-services-paid-streaming).
+- `scripts/src/utils/ws.ts` — WebSocket-mode implementation: buys a Tempo session (`POST /tempo/sessions`), connects the upstream socket through the proxy with `Authorization: Session …`, streams messages to stdout, and (when `--max-topups` > 0) auto-extends the same session in place via `POST /tempo/sessions/<id>/topup`. See [§6](#6-websocket-services-paid-streaming).
 - `scripts/src/utils/redact.ts` — credential scrubber applied to every upstream response (HTTP and WS) and to any backend-error body surfaced via `die()`. See [§4](#4-make-the-proxied-request) for the threat model.
 - `scripts/package.json` — client dependencies (`mppx`, `viem`, `ws`). Run `npm install` inside `scripts/` once.
 - `references/wallet-setup.md` — **read only when `--check-wallet` exits non-zero** (no wallet, invalid private key, or the backend is unreachable or settles on a network the wallet has no entry for). Covers Tempo wallet creation and funding, plus migrating an existing Monad wallet.

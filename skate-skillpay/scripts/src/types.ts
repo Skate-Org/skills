@@ -18,8 +18,10 @@ export type Args = {
   ws: boolean;
   ping?: string;
   minutes?: number;
+  maxTopups?: number;
   subscribe: string[];
   maxMessages?: number;
+  topupMinutes?: number;
   pingIntervalSec?: number;
 };
 

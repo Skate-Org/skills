@@ -83,6 +83,14 @@ export function parseArgs(argv: string[]): Args {
         out.maxMessages = Number(next());
         break;
       }
+      case "--topup-minutes": {
+        out.topupMinutes = Number(next());
+        break;
+      }
+      case "--max-topups": {
+        out.maxTopups = Number(next());
+        break;
+      }
       default: {
         die(ExitCode.Usage, `unknown arg: ${a}`);
       }
@@ -188,6 +196,30 @@ export function validateWsArgs(args: Args) {
     (!Number.isInteger(args.maxMessages) || args.maxMessages < 1)
   ) {
     return die(ExitCode.Usage, "--max-messages must be a positive integer");
+  }
+
+  if (
+    args.maxTopups !== undefined &&
+    (!Number.isInteger(args.maxTopups) ||
+      args.maxTopups < 0 ||
+      args.maxTopups > 1440)
+  ) {
+    return die(
+      ExitCode.Usage,
+      "--max-topups must be an integer between 0 and 1440",
+    );
+  }
+
+  if (
+    args.topupMinutes !== undefined &&
+    (!Number.isInteger(args.topupMinutes) ||
+      args.topupMinutes < 1 ||
+      args.topupMinutes > 1440)
+  ) {
+    return die(
+      ExitCode.Usage,
+      "--topup-minutes must be an integer between 1 and 1440",
+    );
   }
 
   if (
